@@ -1,0 +1,7 @@
+servo driven. needs  an in/out button on the box that is the activator should be able to hold the button until it's set. retraction(activation) is the same X distance every time tho
+
+listen for timer start rather than starting timer
+
+maybe give options as to the configuration? one code file that configures the different options. Button activates timer, timer activates device, activated items delay, timer volume off or max (should set at connection every time)
+
+chaining multiple commanders together. IE starting them all at the same time, one with beep the others without, then at the end pulling all the shots and combining into a single string

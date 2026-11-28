@@ -28,7 +28,7 @@ static const uint8_t CONNECTED_LED_PIN = 13;
 // GPIO27 is not a boot strapping pin and stays quiet during boot, so whatever
 // it drives will not fire on power-up.
 static const uint8_t ACTIVATOR_TRIGGER_PIN = 27;
-static const unsigned long ACTIVATOR_DELAY_MS = 5000;  // press -> pin HIGH
+static const unsigned long ACTIVATOR_DELAY_MS = 1000;  // press -> pin HIGH
 static const unsigned long ACTIVATOR_HOLD_MS  = 1000;  // how long it stays HIGH
 
 static BLEUUID serviceUUID   ("6e400001-b5a3-f393-e0a9-e50e24dcca9e");
