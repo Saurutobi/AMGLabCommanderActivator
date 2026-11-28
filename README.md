@@ -24,6 +24,9 @@ A mechanism for the Timer to activate the Arduino, which then performs a series 
 ### Others
 These projects can be extended to do various actions, they don't need to just need to do the one action they come with. The Visual Start could be mixed with the Delayed Activator, they could activate 3 different actions not just one.
 
+### BLE Scanner
+The BLE scanner sketch can be used to scan all bluetooth devices if you're having trouble with the AMG or Sidekick names
+
 
 ## How To
 - Clone this repo

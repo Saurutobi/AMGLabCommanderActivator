@@ -1,82 +1,73 @@
 /*
  * Connects to the AMG Lab Commander timer over BLE (Nordic UART Service) and
  * sends "COM START" whenever the start button is pressed.
+ *
+ * Requires the ESP32 Arduino core 4.x BLE library (#include <BLE.h>). The 3.x
+ * BLEDevice API (BLEDevice.h / BLEUtils.h) no longer exists in 4.x.
  */
 
 #include <Arduino.h>
-#include "soc/soc_caps.h"
-
-#include <BLEDevice.h>
-#include <BLEUtils.h>
-#include <BLEScan.h>
-#include <BLEAdvertisedDevice.h>
+#include <BLE.h>
 
 // -----------------------------------------------------------------------------
 // Configuration
 // -----------------------------------------------------------------------------
+// AMG Lab Commander advertises as "AMG Lab COMM XXXX"
 static const char *TARGET_TIMER_NAME = "AMG Lab COMM 1D8D";
+// AMG Sidekick Pro advertises as "SK Pro XXXX"
+//static const char *TARGET_TIMER_NAME = "SK Pro 83A0";
 
 static const uint8_t START_BUTTON_PIN = 12;
 static const unsigned long BUTTON_DEBOUNCE_MS = 50;
 
 static const uint8_t CONNECTED_LED_PIN = 13;
 
-static BLEUUID serviceUUID   ("6e400001-b5a3-f393-e0a9-e50e24dcca9e");
-static BLEUUID writeCharUUID ("6e400002-b5a3-f393-e0a9-e50e24dcca9e");
-static BLEUUID notifyCharUUID("6e400003-b5a3-f393-e0a9-e50e24dcca9e");
+static const uint32_t SCAN_DURATION_MS    = 5000;
+static const uint32_t CONNECT_TIMEOUT_MS  = 5000;
+
+static const BLEUUID serviceUUID   ("6e400001-b5a3-f393-e0a9-e50e24dcca9e");
+static const BLEUUID writeCharUUID ("6e400002-b5a3-f393-e0a9-e50e24dcca9e");
+static const BLEUUID notifyCharUUID("6e400003-b5a3-f393-e0a9-e50e24dcca9e");
 
 static const char CMD_START[] = "COM START";
 
 // -----------------------------------------------------------------------------
 // Timer BLE client state
 // -----------------------------------------------------------------------------
-static BLEClient *pClient = nullptr;
-static BLERemoteCharacteristic *pWriteChar  = nullptr;
-static BLERemoteCharacteristic *pNotifyChar = nullptr;
-static BLEAddress *targetDeviceAddress = nullptr;
+static BLEClient client;
+static BLERemoteCharacteristic writeChar;
+static BLERemoteCharacteristic notifyChar;
 static volatile bool connectedToTimer = false;
-static volatile bool haveAddress      = false;
+
+// Written by the scan callback (BLE task) only while haveDevice is false, and
+// read by loop() only once it is true.
+static BLEAdvertisedDevice foundDevice;
+static volatile bool haveDevice = false;
 
 // -----------------------------------------------------------------------------
-// BLE callbacks — flags only; no nested BLE operations
+// BLE callbacks — run on the BLE stack task; flags only, no blocking calls
 // -----------------------------------------------------------------------------
-class MyClientCallback : public BLEClientCallbacks {
-  void onConnect(BLEClient *) override {
-    Serial.println("[Client] Linked to timer.");
-  }
+static void onScanResult(const BLEAdvertisedDevice &device) {
+  if (haveDevice) return;
+  if (!device.haveName()) return;
+  if (device.getName() != TARGET_TIMER_NAME) return;
 
-  void onDisconnect(BLEClient *) override {
-    connectedToTimer = false;
-    pWriteChar = nullptr;
-    pNotifyChar = nullptr;
-    Serial.println("[Client] Link to timer lost.");
-  }
-};
+  Serial.printf("[Scan] Found target timer: %s (%s)\n",
+                device.getName().c_str(),
+                device.getAddress().toString().c_str());
 
-class MyAdvertisedDeviceCallbacks : public BLEAdvertisedDeviceCallbacks {
-  void onResult(BLEAdvertisedDevice advertisedDevice) override {
-    if (!advertisedDevice.haveName()) return;
-    if (advertisedDevice.getName() != TARGET_TIMER_NAME) return;
+  foundDevice = device;
+  haveDevice = true;
+}
 
-    Serial.printf("[Scan] Found target timer: %s (%s)\n",
-                  advertisedDevice.getName().c_str(),
-                  advertisedDevice.getAddress().toString().c_str());
-
-    if (targetDeviceAddress != nullptr) {
-      delete targetDeviceAddress;
-      targetDeviceAddress = nullptr;
-    }
-
-    targetDeviceAddress = new BLEAddress(advertisedDevice.getAddress());
-    haveAddress = true;
-    advertisedDevice.getScan()->stop();
-  }
-};
-static MyAdvertisedDeviceCallbacks scanCallbacks;
+static void onClientDisconnect(BLEClient &, const BLEConnInfo &, uint8_t reason) {
+  connectedToTimer = false;
+  Serial.printf("[Client] Link to timer lost (reason 0x%02X).\n", reason);
+}
 
 // Log everything the timer sends so its responses can be inspected.
-static void notifyCallback(BLERemoteCharacteristic *, uint8_t *data,
-                           size_t length, bool) {
+static void onTimerNotify(BLERemoteCharacteristic &, const uint8_t *data,
+                          size_t length, BLESubscription) {
   if (data == nullptr || length == 0) return;
 
   Serial.printf("[Timer @ %lums] len=%u HEX:", millis(), static_cast<unsigned>(length));
@@ -97,42 +88,49 @@ static void setConnectedLed(bool on) {
 }
 
 static void scanForTimer() {
-  Serial.printf("[Scan] Searching for \"%s\"...\n", TARGET_TIMER_NAME);
+  BLEScan scan = BLE.getScan();
+  if (scan.isScanning()) return;
 
-  BLEScan *scan = BLEDevice::getScan();
-  scan->setAdvertisedDeviceCallbacks(&scanCallbacks);
-  scan->setActiveScan(true);
-  scan->start(5, false);
-  scan->clearResults();
+  Serial.printf("[Scan] Searching for \"%s\"...\n", TARGET_TIMER_NAME);
+  BTStatus status = scan.start(SCAN_DURATION_MS);
+  if (!status) {
+    Serial.printf("[Scan] Start failed: %s\n", status.toString());
+  }
 }
 
 static bool connectToTimer() {
-  if (targetDeviceAddress == nullptr) return false;
+  BLEScan scan = BLE.getScan();
+  if (scan.isScanning()) scan.stop();
 
   Serial.printf("[Client] Connecting to %s...\n",
-                targetDeviceAddress->toString().c_str());
+                foundDevice.getAddress().toString().c_str());
 
-  if (pClient == nullptr) {
-    pClient = BLEDevice::createClient();
-    pClient->setClientCallbacks(new MyClientCallback());
-  }
-
-  if (!pClient->connect(*targetDeviceAddress)) return false;
-
-  BLERemoteService *service = pClient->getService(serviceUUID);
-  if (service == nullptr) {
-    pClient->disconnect();
+  // Passing the advertised device uses its real address type.
+  BTStatus status = client.connect(foundDevice, CONNECT_TIMEOUT_MS);
+  if (!status) {
+    Serial.printf("[Client] Connect failed: %s\n", status.toString());
     return false;
   }
 
-  pNotifyChar = service->getCharacteristic(notifyCharUUID);
-  if (pNotifyChar != nullptr && pNotifyChar->canNotify()) {
-    pNotifyChar->registerForNotify(notifyCallback);
+  BLERemoteService service = client.getService(serviceUUID);
+  if (!service) {
+    Serial.println("[Client] UART service not found; disconnecting.");
+    client.disconnect();
+    return false;
   }
 
-  pWriteChar = service->getCharacteristic(writeCharUUID);
-  if (pWriteChar == nullptr) {
-    pClient->disconnect();
+  notifyChar = service.getCharacteristic(notifyCharUUID);
+  if (notifyChar && notifyChar.canNotify()) {
+    status = notifyChar.subscribe(BLESubscription::Notify, onTimerNotify);
+    if (!status) {
+      Serial.printf("[Client] Notify subscribe failed: %s\n", status.toString());
+    }
+  }
+
+  writeChar = service.getCharacteristic(writeCharUUID);
+  if (!writeChar) {
+    Serial.println("[Client] Write characteristic not found; disconnecting.");
+    client.disconnect();
     return false;
   }
 
@@ -143,13 +141,17 @@ static bool connectToTimer() {
 }
 
 static void sendCommand(const char *command) {
-  if (!connectedToTimer || pWriteChar == nullptr) {
+  if (!connectedToTimer || !writeChar) {
     Serial.printf("[Cmd] Not connected; \"%s\" not sent.\n", command);
     return;
   }
 
   Serial.printf("[Cmd] -> timer: %s\n", command);
-  pWriteChar->writeValue((uint8_t *)command, strlen(command), false);
+  BTStatus status = writeChar.writeValue(reinterpret_cast<const uint8_t *>(command),
+                                         strlen(command), false);
+  if (!status) {
+    Serial.printf("[Cmd] Write failed: %s\n", status.toString());
+  }
 }
 
 // -----------------------------------------------------------------------------
@@ -192,7 +194,18 @@ void setup() {
   pinMode(CONNECTED_LED_PIN, OUTPUT);
   setConnectedLed(false);
 
-  BLEDevice::init("current_starter");
+  BTStatus status = BLE.begin("current_starter");
+  if (!status) {
+    Serial.printf("[Boot] FATAL: BLE init failed: %s\n", status.toString());
+    while (true) delay(1000);
+  }
+
+  BLEScan scan = BLE.getScan();
+  scan.setActiveScan(true);
+  scan.onResult(onScanResult);
+
+  client = BLE.createClient();
+  client.onDisconnect(onClientDisconnect);
 }
 
 void loop() {
@@ -200,16 +213,16 @@ void loop() {
     // The disconnect callback runs on the BLE task; update the LED here.
     setConnectedLed(false);
 
-    if (!haveAddress) scanForTimer();
+    if (!haveDevice) {
+      scanForTimer();
+      delay(50);
+      return;
+    }
 
-    if (haveAddress) {
-      if (!connectToTimer()) {
-        Serial.println("[Client] Connect failed; rescanning.");
-        haveAddress = false;
-        delay(1000);
-      }
-    } else {
-      delay(500);
+    if (!connectToTimer()) {
+      Serial.println("[Client] Connect failed; rescanning.");
+      haveDevice = false;
+      delay(1000);
     }
     return;
   }
