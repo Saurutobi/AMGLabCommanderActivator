@@ -57,9 +57,8 @@ static const TimerConfig TIMER_CONFIG[] = {
 };
 static const size_t TIMER_COUNT = sizeof(TIMER_CONFIG) / sizeof(TIMER_CONFIG[0]);
 
-// Name the ESP32 advertises as, for the 3rd party. Apps recognise AMG Lab
-// Commanders by the "AMG Lab COMM " prefix; the last 4 characters are free.
-static const char *SPOOF_TIMER_NAME = "AMG Lab COMM AABB";
+// Name the ESP32 advertises as, for the 3rd party.
+static const char *SPOOF_TIMER_NAME = "MARCEL TIMER SPOOF AABB";
 
 // Volume sent to the master on connect (0-3). Slaves always get 0. Set to -1
 // to leave the master's own volume setting untouched.
